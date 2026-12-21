@@ -3,12 +3,12 @@ import os
 import secrets
 import threading
 import time
-from functools import lru_cache
 
+from functools import lru_cache
 from flask import Flask, render_template, request, jsonify, session
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import types, errors
 from rag import extract, build, retrieve
 
 load_dotenv()
@@ -18,7 +18,7 @@ app = Flask(__name__)
 MAX_PDF_SIZE = 50 * 1024 * 1024
 MAX_FILES = 10
 SESSION_TIMEOUT = 3600
-MAX_SESSIONS = 4
+MAX_SESSIONS = 2
 
 app.config.update(
     SECRET_KEY=os.getenv("SECRET_KEY") or secrets.token_hex(32),
@@ -34,12 +34,9 @@ work = threading.BoundedSemaphore(1)
 
 
 @lru_cache(maxsize=1)
-def encoder():
-    from sentence_transformers import SentenceTransformer
-
-    return SentenceTransformer(
-        "sentence-transformers/all-MiniLM-L6-v2",
-        device="cpu"
+def get_client():
+    return genai.Client(
+        api_key=os.environ["GEMINI_API_KEY"]
     )
 
 
@@ -57,6 +54,19 @@ def cleanup_sessions():
             del store[key]
 
 
+def api_error(e):
+    app.logger.exception("Gemini API request failed")
+
+    if getattr(e, "code", None) == 429:
+        return jsonify(
+            error="Gemini API quota exceeded. Try again later."
+        ), 429
+
+    return jsonify(
+        error="Gemini API request failed. Check API key, model and quota."
+    ), 502
+
+
 @app.get("/")
 def home():
     sid()
@@ -65,6 +75,12 @@ def home():
 
 @app.post("/upload")
 def upload():
+
+    if not os.getenv("GEMINI_API_KEY"):
+        return jsonify(
+            error="Server needs a Gemini API key."
+        ), 503
+
     files = request.files.getlist("pdfs")
 
     if not 1 <= len(files) <= MAX_FILES:
@@ -76,7 +92,9 @@ def upload():
         not f.filename or not f.filename.lower().endswith(".pdf")
         for f in files
     ):
-        return jsonify(error="Only PDF files are supported."), 400
+        return jsonify(
+            error="Only PDF files are supported."
+        ), 400
 
     if not work.acquire(blocking=False):
         return jsonify(
@@ -88,7 +106,11 @@ def upload():
         total_size = 0
 
         for f in files:
-            content = f.read(MAX_PDF_SIZE - total_size + 1)
+
+            content = f.read(
+                MAX_PDF_SIZE - total_size + 1
+            )
+
             total_size += len(content)
 
             if total_size > MAX_PDF_SIZE:
@@ -101,25 +123,37 @@ def upload():
                     error=f"Invalid PDF file: {f.filename}"
                 ), 400
 
-            documents.append((f.filename, content))
+            documents.append(
+                (f.filename, content)
+            )
+
+        app.logger.info("Extracting PDF text")
 
         chunks = extract(documents)
 
         del documents
+        del content
 
-        if not chunks:
-            return jsonify(
-                error="No readable text found in the PDFs."
-            ), 400
+        app.logger.info(
+            "Generating Gemini embeddings for %s chunks",
+            len(chunks)
+        )
 
-        index = build(chunks, encoder())
+        index = build(
+            chunks,
+            get_client()
+        )
+
         session_id = sid()
 
         with lock:
             cleanup_sessions()
 
             if len(store) >= MAX_SESSIONS and session_id not in store:
-                oldest = min(store, key=lambda k: store[k][0])
+                oldest = min(
+                    store,
+                    key=lambda k: store[k][0]
+                )
                 del store[oldest]
 
             store[session_id] = (
@@ -128,22 +162,30 @@ def upload():
                 index
             )
 
+        app.logger.info("Documents processed successfully")
+
         return jsonify(
             success=True,
             files=[f.filename for f in files],
             chunks=len(chunks),
-            size_mb=round(total_size / (1024 * 1024), 2),
+            size_mb=round(
+                total_size / (1024 * 1024), 2
+            ),
             message="Documents processed successfully."
         )
 
     except ValueError as e:
         return jsonify(error=str(e)), 400
 
+    except errors.APIError as e:
+        return api_error(e)
+
     except Exception:
         app.logger.exception("Upload failed")
+
         return jsonify(
-            error="Could not process PDFs. Check file size and content."
-        ), 400
+            error="Could not process documents. Check server logs."
+        ), 500
 
     finally:
         work.release()
@@ -151,6 +193,7 @@ def upload():
 
 @app.post("/ask")
 def ask():
+
     data = request.get_json(silent=True) or {}
 
     if not isinstance(data, dict):
@@ -188,16 +231,18 @@ def ask():
         ), 429
 
     try:
+        client = get_client()
+
         hits = retrieve(
             question,
             item[1],
             item[2],
-            encoder()
+            client
         )
 
         if not hits:
             return jsonify(
-                answer="No relevant information found in your documents.",
+                answer="No relevant information found.",
                 sources=[]
             )
 
@@ -206,14 +251,10 @@ def ask():
             for i, h in enumerate(hits)
         )
 
-        client = genai.Client(
-            api_key=os.environ["GEMINI_API_KEY"]
-        )
-
         result = client.models.generate_content(
             model=os.getenv(
                 "GEMINI_MODEL",
-                "gemini-2.5-flash"
+                "gemini-3.5-flash-lite"
             ),
             contents=(
                 f"Question: {question}\n\n"
@@ -229,7 +270,7 @@ def ask():
                     "Do not invent facts."
                 ),
                 temperature=0.2,
-                max_output_tokens=1200
+                max_output_tokens=2048
             )
         )
 
@@ -246,11 +287,14 @@ def ask():
             ]
         )
 
+    except errors.APIError as e:
+        return api_error(e)
+
     except Exception:
         app.logger.exception("Question failed")
 
         return jsonify(
-            error="AI request failed. Check model, API key and quota."
+            error="AI request failed. Check server logs."
         ), 502
 
     finally:
@@ -259,8 +303,11 @@ def ask():
 
 @app.post("/reset")
 def reset():
+
     if not work.acquire(blocking=False):
-        return jsonify(error="Server is busy. Try again."), 429
+        return jsonify(
+            error="Server is busy. Try again."
+        ), 429
 
     try:
         with lock:
@@ -283,4 +330,6 @@ def too_large(e):
 
 
 if __name__ == "__main__":
-    app.run(port=int(os.getenv("PORT", 5000)))
+    app.run(
+        port=int(os.getenv("PORT", 5000))
+    )
