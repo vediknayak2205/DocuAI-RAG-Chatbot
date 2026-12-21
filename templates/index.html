@@ -1,1 +1,374 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DocuAI | Document intelligence</title><link rel="stylesheet" href="/static/style.css"></head><body><header><strong>◈ DocuAI</strong><span>Document intelligence / RAG</span></header><main><aside><h2>Your documents</h2><p>Upload up to five text-based PDFs (16 MB total).</p><form id="upload"><input type="file" name="pdfs" accept="application/pdf" multiple required><button>Index documents</button></form><p id="status" role="status"></p><hr><p>Relevant excerpts are sent to Gemini to generate answers. Do not upload confidential files.</p><button id="download" class="secondary">Export conversation</button></aside><section><div id="chat" aria-live="polite"><h1>Ask your documents.</h1><p>Find answers, explore ideas and trace information back to its source.</p></div><form id="ask"><input id="question" placeholder="Ask a question about your PDFs…" maxlength="1500" required><button>Send</button></form></section></main><script src="/static/app.js"></script></body></html>
+
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+
+<head>
+    <meta charset="UTF-8">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+
+    <meta name="description"
+          content="DocuAI - AI-powered document intelligence assistant">
+
+    <title>DocuAI | Document Intelligence</title>
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+    <div class="app-layout">
+
+        <!-- Sidebar -->
+
+        <aside class="sidebar" id="sidebar">
+
+            <div class="brand">
+
+                <div class="brand-logo">D</div>
+
+                <div>
+                    <h1>DocuAI</h1>
+                    <span>Document Intelligence</span>
+                </div>
+
+            </div>
+
+            <button id="new-chat"
+                    class="new-chat-btn"
+                    type="button">
+                <span>+</span>
+                New Chat
+            </button>
+
+            <div class="documents-section">
+
+                <h2>Your Documents</h2>
+
+                <p class="section-description">
+                    Upload PDFs to start a conversation.
+                </p>
+
+                <form id="upload">
+
+                    <label class="drop-zone"
+                           id="drop-zone"
+                           for="pdf-input">
+
+                        <svg width="30"
+                             height="30"
+                             viewBox="0 0 24 24"
+                             fill="none"
+                             stroke="currentColor"
+                             stroke-width="1.6"
+                             stroke-linecap="round"
+                             stroke-linejoin="round">
+
+                            <path d="M12 16V3"></path>
+                            <path d="M7 8l5-5 5 5"></path>
+                            <path d="M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"></path>
+
+                        </svg>
+
+                        <strong>Drop PDFs here</strong>
+
+                        <span>or click to browse</span>
+
+                        <small>
+                            Up to 10 PDFs · 50 MB total
+                        </small>
+
+                        <input type="file"
+                               id="pdf-input"
+                               name="pdfs"
+                               accept=".pdf,application/pdf"
+                               multiple>
+
+                    </label>
+
+                    <div id="file-list"
+                         class="file-list">
+                    </div>
+
+                    <button type="submit"
+                            id="upload-btn"
+                            class="primary-btn"
+                            disabled>
+                        Process Documents
+                    </button>
+
+                    <div id="progress-container"
+                         class="progress-container"
+                         hidden>
+
+                        <div class="progress-track">
+
+                            <div id="progress-bar"
+                                 class="progress-bar">
+                            </div>
+
+                        </div>
+
+                        <span id="progress-text">
+                            Preparing documents...
+                        </span>
+
+                    </div>
+
+                </form>
+
+                <p id="status"
+                   class="status-message"
+                   role="status">
+                </p>
+
+                <div id="document-info"
+                     class="document-info"
+                     hidden>
+
+                    <span class="status-dot"></span>
+
+                    <span id="document-count">
+                        Documents ready
+                    </span>
+
+                </div>
+
+            </div>
+
+            <div class="sidebar-bottom">
+
+                <button id="download"
+                        class="secondary-btn"
+                        type="button">
+
+                    <svg width="18"
+                         height="18"
+                         viewBox="0 0 24 24"
+                         fill="none"
+                         stroke="currentColor"
+                         stroke-width="1.7"
+                         stroke-linecap="round"
+                         stroke-linejoin="round">
+
+                        <path d="M12 3v12"></path>
+                        <path d="M7 10l5 5 5-5"></path>
+                        <path d="M4 17v4h16v-4"></path>
+
+                    </svg>
+
+                    Export Conversation
+
+                </button>
+
+                <p class="privacy-note">
+                    Relevant document excerpts are sent to
+                    Gemini. Do not upload confidential files.
+                </p>
+
+                <div class="powered-by">
+                    Powered by Gemini &amp; RAG
+                </div>
+
+            </div>
+
+        </aside>
+
+
+        <!-- Main workspace -->
+
+        <main class="main-content">
+
+            <header class="topbar">
+
+                <div class="topbar-left">
+
+                    <button id="menu-toggle"
+                            class="icon-btn mobile-menu"
+                            type="button"
+                            aria-label="Toggle sidebar">
+                        &#9776;
+                    </button>
+
+                    <div>
+                        <h2>Document Assistant</h2>
+
+                        <span class="topbar-subtitle">
+                            AI-powered document analysis
+                        </span>
+                    </div>
+
+                </div>
+
+                <div class="topbar-right">
+
+                    <span class="model-label">
+                        Gemini AI
+                    </span>
+
+                    <button id="theme-toggle"
+                            class="icon-btn"
+                            type="button"
+                            title="Toggle theme"
+                            aria-label="Toggle light and dark theme">
+
+                        <svg width="20"
+                             height="20"
+                             viewBox="0 0 24 24"
+                             fill="none"
+                             stroke="currentColor"
+                             stroke-width="1.7">
+
+                            <path d="M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35Z"></path>
+
+                        </svg>
+
+                    </button>
+
+                </div>
+
+            </header>
+
+
+            <!-- Chat area -->
+
+            <section id="chat"
+                     class="chat-container"
+                     aria-live="polite">
+
+                <div id="welcome-screen"
+                     class="welcome-screen">
+
+                    <div class="welcome-logo">D</div>
+
+                    <h1>Ask your documents.</h1>
+
+                    <p>
+                        Turn your PDFs into meaningful insights.
+                        Upload documents, ask questions and
+                        discover answers with source references.
+                    </p>
+
+                    <div class="suggestions">
+
+                        <button class="suggestion-card"
+                                type="button"
+                                data-question="Summarize the uploaded documents.">
+
+                            <strong>Summarize documents</strong>
+
+                            <span>
+                                Get a concise overview
+                            </span>
+
+                        </button>
+
+                        <button class="suggestion-card"
+                                type="button"
+                                data-question="Explain the key concepts in simple language.">
+
+                            <strong>Explain key concepts</strong>
+
+                            <span>
+                                Understand complex topics
+                            </span>
+
+                        </button>
+
+                        <button class="suggestion-card"
+                                type="button"
+                                data-question="What are the most important points in these documents?">
+
+                            <strong>Find important points</strong>
+
+                            <span>
+                                Extract essential information
+                            </span>
+
+                        </button>
+
+                        <button class="suggestion-card"
+                                type="button"
+                                data-question="Generate important questions and answers from these documents.">
+
+                            <strong>Generate questions</strong>
+
+                            <span>
+                                Prepare for exams or interviews
+                            </span>
+
+                        </button>
+
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <!-- Question input -->
+
+            <footer class="chat-footer">
+
+                <form id="ask"
+                      class="chat-input-form">
+
+                    <textarea id="question"
+                              name="question"
+                              placeholder="Ask anything about your PDFs..."
+                              aria-label="Your question"
+                              maxlength="1500"
+                              rows="1"
+                              required
+                              disabled></textarea>
+
+                    <button id="send-btn"
+                            class="send-btn"
+                            type="submit"
+                            aria-label="Send question"
+                            title="Send question"
+                            disabled>
+
+                        <svg width="21"
+                             height="21"
+                             viewBox="0 0 24 24"
+                             fill="none"
+                             stroke="currentColor"
+                             stroke-width="2"
+                             stroke-linecap="round"
+                             stroke-linejoin="round">
+
+                            <path d="M12 19V5"></path>
+                            <path d="M5 12l7-7 7 7"></path>
+
+                        </svg>
+
+                    </button>
+
+                </form>
+
+                <p class="chat-disclaimer">
+                    DocuAI can make mistakes.
+                    Always verify important information.
+                </p>
+
+            </footer>
+
+        </main>
+
+    </div>
+
+    <div id="sidebar-overlay"
+         class="sidebar-overlay"
+         hidden>
+    </div>
+
+    <script src="{{ url_for('static', filename='app.js') }}"
+            defer>
+    </script>
+
+</body>
+
+</html>
