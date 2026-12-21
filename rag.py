@@ -1,19 +1,22 @@
 
-import fitz
+import pymupdf
 import numpy as np
 import faiss
 
+from google.genai import types
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-
 
 MAX_PAGES_PER_PDF = 500
 MAX_TOTAL_PAGES = 1500
-MAX_CHUNKS = 15000
+MAX_CHUNKS = 1000
 MAX_PAGE_CHARS = 200000
-BATCH_SIZE = 32
 
+BATCH_SIZE = 32
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150
+
+EMBEDDING_MODEL = "gemini-embedding-001"
+EMBEDDING_DIMENSION = 768
 
 
 def extract(files):
@@ -27,38 +30,30 @@ def extract(files):
     total_pages = 0
 
     for name, data in files:
-
         try:
-            doc = fitz.open(
+            doc = pymupdf.open(
                 stream=data,
                 filetype="pdf"
             )
-
         except Exception:
-            raise ValueError(
-                f"Could not open PDF: {name}"
-            )
+            raise ValueError(f"Could not open PDF: {name}")
 
         with doc:
-
             if doc.is_encrypted:
                 raise ValueError(
-                    f"{name} is password protected. "
-                    "Please upload an unlocked PDF."
+                    f"{name} is password protected."
                 )
 
             if len(doc) > MAX_PAGES_PER_PDF:
                 raise ValueError(
-                    f"{name} exceeds the "
-                    f"{MAX_PAGES_PER_PDF}-page limit."
+                    f"{name} exceeds the page limit."
                 )
 
             total_pages += len(doc)
 
             if total_pages > MAX_TOTAL_PAGES:
                 raise ValueError(
-                    f"Total pages cannot exceed "
-                    f"{MAX_TOTAL_PAGES} per upload."
+                    "Total page limit exceeded."
                 )
 
             for page_number, page in enumerate(doc, start=1):
@@ -77,10 +72,7 @@ def extract(files):
                         "contains too much text."
                     )
 
-                page_chunks = splitter.split_text(text)
-
-                for chunk in page_chunks:
-
+                for chunk in splitter.split_text(text):
                     chunk = chunk.strip()
 
                     if not chunk:
@@ -89,7 +81,7 @@ def extract(files):
                     if len(chunks) >= MAX_CHUNKS:
                         raise ValueError(
                             "Document collection is too large. "
-                            "Try uploading fewer documents."
+                            "Upload fewer pages."
                         )
 
                     chunks.append({
@@ -107,12 +99,42 @@ def extract(files):
     return chunks
 
 
-def build(chunks, encoder):
+def embed(texts, client, task_type):
+
+    result = client.models.embed_content(
+        model=EMBEDDING_MODEL,
+        contents=texts,
+        config=types.EmbedContentConfig(
+            task_type=task_type,
+            output_dimensionality=EMBEDDING_DIMENSION
+        )
+    )
+
+    if not result.embeddings:
+        raise RuntimeError("No embeddings returned.")
+
+    if len(result.embeddings) != len(texts):
+        raise RuntimeError("Embedding count mismatch.")
+
+    vectors = np.ascontiguousarray(
+        [item.values for item in result.embeddings],
+        dtype=np.float32
+    )
+
+    if vectors.shape != (len(texts), EMBEDDING_DIMENSION):
+        raise RuntimeError("Invalid embedding dimensions.")
+
+    faiss.normalize_L2(vectors)
+
+    return vectors
+
+
+def build(chunks, client):
 
     if not chunks:
         raise ValueError("No document chunks to index.")
 
-    index = None
+    index = faiss.IndexFlatIP(EMBEDDING_DIMENSION)
 
     for start in range(0, len(chunks), BATCH_SIZE):
 
@@ -123,34 +145,18 @@ def build(chunks, encoder):
             for chunk in batch
         ]
 
-        embeddings = encoder.encode(
+        vectors = embed(
             texts,
-            batch_size=BATCH_SIZE,
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-            show_progress_bar=False
+            client,
+            "RETRIEVAL_DOCUMENT"
         )
-
-        vectors = np.ascontiguousarray(
-            embeddings,
-            dtype=np.float32
-        )
-
-        if index is None:
-            dimension = vectors.shape[1]
-            index = faiss.IndexFlatIP(dimension)
 
         index.add(vectors)
-
-        del embeddings
-        del vectors
-        del texts
-        del batch
 
     return index
 
 
-def retrieve(question, chunks, index, encoder, k=7):
+def retrieve(question, chunks, index, client, k=7):
 
     if not chunks or index is None or index.ntotal == 0:
         return []
@@ -160,16 +166,10 @@ def retrieve(question, chunks, index, encoder, k=7):
     if not question:
         return []
 
-    query_vector = encoder.encode(
+    query_vector = embed(
         [question],
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-        show_progress_bar=False
-    )
-
-    query_vector = np.ascontiguousarray(
-        query_vector,
-        dtype=np.float32
+        client,
+        "RETRIEVAL_QUERY"
     )
 
     search_count = min(
